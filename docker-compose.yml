@@ -1,0 +1,87 @@
+# CIRO — Local Infrastructure (docker-compose.yml)
+# ==================================================
+# Spins up the PostGIS-enabled PostgreSQL instance and a Redis cache
+# needed for local development.
+#
+# Usage:
+#   docker compose up -d            # start in background
+#   docker compose down -v          # stop and remove volumes
+#   docker compose logs -f postgres  # tail postgres logs
+#
+# After first start, initialise the schema:
+#   docker exec -i ciro_postgres psql -U ciro -d ciro \
+#     < backend/db/init_spatial.sql
+
+version: "3.9"
+
+services:
+
+  # ---------------------------------------------------------------------------
+  # PostgreSQL 16 with PostGIS 3.4
+  # ---------------------------------------------------------------------------
+  postgres:
+    image: postgis/postgis:16-3.4-alpine
+    container_name: ciro_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ciro}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ciro_secret}
+      POSTGRES_DB: ${POSTGRES_DB:-ciro}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      # Auto-run init_spatial.sql on first container creation:
+      - ./backend/db/init_spatial.sql:/docker-entrypoint-initdb.d/01_init_spatial.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ciro} -d ${POSTGRES_DB:-ciro}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # ---------------------------------------------------------------------------
+  # Redis 7  — Pub/Sub for WebSocket fan-out + bloom filter caching
+  # ---------------------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    container_name: ciro_redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ---------------------------------------------------------------------------
+  # (Optional) pgAdmin — DB GUI for development inspection
+  # Comment out if not needed to save resources.
+  # ---------------------------------------------------------------------------
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: ciro_pgadmin
+    restart: unless-stopped
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL:-admin@ciro.local}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:-admin}
+    ports:
+      - "${PGADMIN_PORT:-5050}:80"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    profiles:
+      - dev-tools   # only start with: docker compose --profile dev-tools up -d
+
+# ---------------------------------------------------------------------------
+# Named volumes
+# ---------------------------------------------------------------------------
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
